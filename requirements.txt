@@ -2,12 +2,10 @@ pandas
 numpy
 scikit-learn
 xgboost
-lightgbm
-imbalanced-learn
 shap
-mlflow
+joblib
+matplotlib
 fastapi
 uvicorn
 streamlit
-matplotlib
-seaborn
+requests

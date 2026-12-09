@@ -18,3 +18,10 @@ build/
 # ── OS ────────────────────────────────────────────────────────────────────────
 .DS_Store
 Thumbs.db
+
+# Processed datasets and temporary prediction files
+data/processed/*.csv
+
+# Preserve original backup files locally, but do not publish them
+api/main_old.py
+app/streamlit_app_old.py

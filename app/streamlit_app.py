@@ -1,449 +1,443 @@
+
+
 """
-app/streamlit_app.py — Interactive fraud-detection dashboard.
+Streamlit dashboard for Credit Card Fraud Detection.
 
-Run with:
-    streamlit run app/streamlit_app.py
-
-Sections
---------
-1. Sidebar    — transaction input sliders (Amount + top-5 SHAP features)
-2. Score card — large colour-coded fraud probability gauge
-3. SHAP panel — live waterfall chart explaining the current prediction
-4. Threshold  — interactive precision / recall tradeoff curve
+Run:
+    python -m streamlit run app/streamlit_app.py
 """
 
-from __future__ import annotations
-
-import sys
+import json
+import urllib.request
+import urllib.error
 from pathlib import Path
 
-# Make src/ importable when launched from the project root
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import matplotlib.patches as mpatches
-import mlflow.sklearn
-import numpy as np
 import pandas as pd
-import shap
 import streamlit as st
-from mlflow import MlflowClient
-from sklearn.metrics import precision_recall_curve
 
-# ── Page config ───────────────────────────────────────────────────────────────
-st.set_page_config(
-    page_title="Fraud Detection",
-    page_icon="🔍",
-    layout="wide",
-    initial_sidebar_state="expanded",
+
+# --------------------------------------------------
+# 1. Configuration
+# --------------------------------------------------
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+API_URL = "http://127.0.0.1:8000"
+
+SAMPLES_PATH = (
+    BASE_DIR / "data" / "processed" / "demo_transactions.json"
 )
 
-# ── Constants ─────────────────────────────────────────────────────────────────
-_HERE    = Path(__file__).parent
-_ROOT    = _HERE.parent
-MLFLOW_URI    = "sqlite:///" + (_ROOT / "mlflow.db").resolve().as_posix()
-REGISTRY_NAME = "fraud-detector"
-ALIAS         = "production"
+st.set_page_config(
+    page_title="Credit Card Fraud Detection",
+    page_icon="💳",
+    layout="wide"
+)
 
-FEATURE_COLS = [
-    "V1","V2","V3","V4","V5","V6","V7","V8","V9","V10",
-    "V11","V12","V13","V14","V15","V16","V17","V18","V19","V20",
-    "V21","V22","V23","V24","V25","V26","V27","V28",
-    "hour_of_day","is_night","log_amount","is_round_amount",
-    "amount_rolling_mean","amount_rolling_std",
+
+# --------------------------------------------------
+# 2. Initialize input values
+# --------------------------------------------------
+
+input_keys = ["Time", "Amount"] + [
+    f"V{i}" for i in range(1, 29)
 ]
 
-# Top-5 by mean |SHAP| on the test set (pre-computed in explain.py)
-TOP5 = {
-    "V14":            {"min": -19.0, "max":  7.5, "default":  0.06, "step": 0.05},
-    "V4":             {"min":  -5.5, "max": 12.5, "default": -0.01, "step": 0.05},
-    "V12":            {"min": -19.0, "max":  4.5, "default":  0.13, "step": 0.05},
-    "is_round_amount":{"min":  0,    "max":  1,   "default":  0,    "step": 1   },
-    "V1":             {"min": -38.0, "max":  2.5, "default":  0.01, "step": 0.05},
-}
+for feature in input_keys:
+    if feature not in st.session_state:
+        st.session_state[feature] = 0.0
 
-# ── Model loading (cached) ────────────────────────────────────────────────────
-@st.cache_resource(show_spinner="Loading model from MLflow registry…")
-def load_artifacts():
-    mlflow.set_tracking_uri(MLFLOW_URI)
-    client   = MlflowClient()
-    mv       = client.get_model_version_by_alias(REGISTRY_NAME, ALIAS)
-    pipeline = mlflow.sklearn.load_model(f"models:/{REGISTRY_NAME}@{ALIAS}")
-    scaler   = pipeline.named_steps["scaler"]
-    booster  = pipeline.named_steps["clf"].get_booster()
-    explainer = shap.TreeExplainer(booster)
-    return pipeline, scaler, explainer, mv.version
+if "selected_sample" not in st.session_state:
+    st.session_state.selected_sample = None
 
 
-@st.cache_data(show_spinner="Computing PR curve on test data…")
-def load_pr_data():
-    test  = pd.read_csv(_ROOT / "data" / "test_engineered.csv")
-    X     = test.drop(columns=["Class", "Time", "Amount"])[FEATURE_COLS]
-    y     = test["Class"].values
-    return X, y
+# --------------------------------------------------
+# 3. Load sample transactions
+# --------------------------------------------------
+
+def load_sample(sample_name, samples):
+
+    sample_features = samples[sample_name]["features"]
+
+    for feature in input_keys:
+        st.session_state[feature] = float(
+            sample_features[feature]
+        )
+
+    st.session_state.selected_sample = sample_name
 
 
-# ── Demo-mode artifact loading (fallback when MLflow / data files are absent) ─
-@st.cache_resource(show_spinner="Loading demo model…")
-def load_artifacts_demo():
-    """Load pickle model from hf_space/ when MLflow is unavailable."""
-    import pickle
-    with open(_ROOT / "hf_space" / "model.pkl", "rb") as f:
-        pipeline = pickle.load(f)
-    scaler    = pipeline.named_steps["scaler"]
-    booster   = pipeline.named_steps["clf"].get_booster()
-    explainer = shap.TreeExplainer(booster)
-    return pipeline, scaler, explainer
+# --------------------------------------------------
+# 4. Dashboard heading
+# --------------------------------------------------
+
+st.title("💳 Credit Card Fraud Detection")
+
+st.write(
+    "An ML-powered dashboard that estimates the probability "
+    "of a credit card transaction being fraudulent."
+)
+
+st.info(
+    "Portfolio prototype using anonymized PCA features. "
+    "Not connected to a bank or live payment system."
+)
 
 
-@st.cache_data(show_spinner=False)
-def load_pr_data_demo():
-    """Load pre-computed PR curve from hf_space/ when test CSV is unavailable."""
-    data    = np.load(_ROOT / "hf_space" / "pr_curve.npz", allow_pickle=True)
-    base_raw = data["base_val"]
-    base_val = float(base_raw.item()) if np.ndim(base_raw) == 0 else float(np.ravel(base_raw)[0])
-    return data["precision"], data["recall"], data["thresholds"], base_val
+# --------------------------------------------------
+# 5. API connection
+# --------------------------------------------------
 
-
-# ── Inference helpers ─────────────────────────────────────────────────────────
-def build_row(slider_vals: dict, amount: float, time: float) -> pd.DataFrame:
-    """Build a single feature row from sidebar inputs; fill remaining V cols with 0."""
-    hour = int(time // 3600 % 24)
-    row  = {col: 0.0 for col in FEATURE_COLS}
-    row.update(slider_vals)
-    row["log_amount"]          = float(np.log1p(amount))
-    row["hour_of_day"]         = hour
-    row["is_night"]            = int(0 <= hour <= 5)
-    row["amount_rolling_mean"] = amount
-    row["amount_rolling_std"]  = 0.0
-    return pd.DataFrame([row])[FEATURE_COLS]
-
-
-def predict_and_explain(pipeline, scaler, explainer, X_df):
-    prob     = float(pipeline.predict_proba(X_df)[0, 1])
-    X_sc     = scaler.transform(X_df)
-    sv       = explainer.shap_values(X_sc)[0]
-    base_val = float(explainer.expected_value)
-    return prob, sv, base_val
-
-
-# ── Colour helpers ────────────────────────────────────────────────────────────
-def prob_color(p: float) -> str:
-    if p < 0.30:
-        return "#2e7d32"   # green
-    if p < 0.70:
-        return "#f57c00"   # amber
-    return "#c62828"       # red
-
-
-def prob_label(p: float) -> str:
-    if p < 0.30:
-        return "LOW RISK"
-    if p < 0.70:
-        return "MODERATE"
-    return "HIGH RISK"
-
-
-# ── SHAP waterfall (matplotlib → st.pyplot) ───────────────────────────────────
-def draw_waterfall(shap_vals: np.ndarray, feature_vals: np.ndarray,
-                   feature_names: list[str], base_val: float) -> plt.Figure:
-    n_show   = 10
-    abs_ord  = np.argsort(np.abs(shap_vals))[::-1][:n_show]
-    ordered  = abs_ord[::-1]          # smallest at bottom → largest at top
-
-    labels  = [feature_names[i] for i in ordered]
-    sv      = shap_vals[ordered]
-    fv      = feature_vals[ordered]
-    labels  = [f"{l} = {v:.3g}" for l, v in zip(labels, fv)]
-
-    # Build running total for stacked bars
-    total      = base_val + shap_vals.sum()
-    cumulative = base_val + np.cumsum(shap_vals[ordered])
-    starts     = np.concatenate([[base_val], cumulative[:-1]])
-
-    colors = ["#ef5350" if v > 0 else "#42a5f5" for v in sv]
-
-    fig, ax = plt.subplots(figsize=(8, 4.5))
-    fig.patch.set_facecolor("#0e1117")
-    ax.set_facecolor("#0e1117")
-
-    bars = ax.barh(range(len(sv)), sv, left=starts, color=colors,
-                   height=0.55, edgecolor="#0e1117", linewidth=0.5)
-
-    # Value labels on bars
-    for i, (bar, val) in enumerate(zip(bars, sv)):
-        sign  = "+" if val > 0 else ""
-        x_pos = starts[i] + val + (0.03 if val > 0 else -0.03)
-        ha    = "left" if val > 0 else "right"
-        ax.text(x_pos, i, f"{sign}{val:.3f}", va="center", ha=ha,
-                fontsize=8, color="white")
-
-    ax.set_yticks(range(len(labels)))
-    ax.set_yticklabels(labels, fontsize=9, color="white")
-    ax.tick_params(axis="x", colors="white", labelsize=8)
-    ax.spines[["top", "right", "left"]].set_visible(False)
-    ax.spines["bottom"].set_color("#444")
-    ax.axvline(base_val, color="#888", linestyle="--", lw=1, label=f"Base {base_val:.3f}")
-    ax.axvline(total,    color="white", linestyle=":",  lw=1, label=f"Output {total:.3f}")
-    ax.legend(fontsize=8, labelcolor="white", facecolor="#1a1a2e",
-              edgecolor="#444", loc="lower right")
-    ax.set_title("SHAP Waterfall — Feature Contributions", color="white",
-                 fontsize=11, fontweight="bold", pad=8)
-    plt.tight_layout()
-    return fig
-
-
-# ── PR threshold chart ────────────────────────────────────────────────────────
-def draw_pr_threshold_precomputed(prec: np.ndarray, rec: np.ndarray,
-                                  thr: np.ndarray, threshold: float) -> plt.Figure:
-    """PR threshold chart using pre-computed arrays (demo/Vercel mode)."""
-    idx    = min(np.searchsorted(thr, threshold), len(prec) - 2)
-    p_at_t = prec[idx]
-    r_at_t = rec[idx]
-
-    fig, axes = plt.subplots(1, 2, figsize=(10, 3.8))
-    fig.patch.set_facecolor("#0e1117")
-
-    for ax, y_data, ylabel, color, label_at_t in [
-        (axes[0], prec[:-1], "Precision", "#42a5f5", p_at_t),
-        (axes[1], rec[:-1],  "Recall",    "#ef5350", r_at_t),
-    ]:
-        ax.set_facecolor("#0e1117")
-        ax.plot(thr, y_data, color=color, lw=2)
-        ax.axvline(threshold, color="white", linestyle="--", lw=1.4,
-                   label=f"t={threshold:.2f}  →  {label_at_t:.3f}")
-        ax.scatter([threshold], [label_at_t], color="white", zorder=5, s=60)
-        ax.set_xlabel("Threshold", color="white", fontsize=9)
-        ax.set_ylabel(ylabel, color="white", fontsize=9)
-        ax.set_xlim([0, 1]); ax.set_ylim([0, 1.05])
-        ax.tick_params(colors="white", labelsize=8)
-        ax.spines[["top", "right"]].set_visible(False)
-        ax.spines[["bottom", "left"]].set_color("#444")
-        ax.set_title(f"{ylabel} vs Threshold", color="white",
-                     fontsize=10, fontweight="bold")
-        ax.legend(fontsize=9, labelcolor="white", facecolor="#1a1a2e",
-                  edgecolor="#444", loc="lower right")
-
-    plt.tight_layout()
-    return fig
-
-
-def draw_pr_threshold(pipeline, y_true: np.ndarray, X: pd.DataFrame,
-                      threshold: float) -> plt.Figure:
-    proba      = pipeline.predict_proba(X)[:, 1]
-    prec, rec, thr = precision_recall_curve(y_true, proba)
-
-    idx = min(np.searchsorted(thr, threshold), len(prec) - 2)
-    p_at_t = prec[idx]
-    r_at_t = rec[idx]
-
-    fig, axes = plt.subplots(1, 2, figsize=(10, 3.8))
-    fig.patch.set_facecolor("#0e1117")
-
-    for ax, y_data, ylabel, color, label_at_t in [
-        (axes[0], prec[:-1], "Precision", "#42a5f5", p_at_t),
-        (axes[1], rec[:-1],  "Recall",    "#ef5350", r_at_t),
-    ]:
-        ax.set_facecolor("#0e1117")
-        ax.plot(thr, y_data, color=color, lw=2)
-        ax.axvline(threshold, color="white", linestyle="--", lw=1.4,
-                   label=f"t={threshold:.2f}  →  {label_at_t:.3f}")
-        ax.scatter([threshold], [label_at_t], color="white", zorder=5, s=60)
-        ax.set_xlabel("Threshold", color="white", fontsize=9)
-        ax.set_ylabel(ylabel, color="white", fontsize=9)
-        ax.set_xlim([0, 1]); ax.set_ylim([0, 1.05])
-        ax.tick_params(colors="white", labelsize=8)
-        ax.spines[["top", "right"]].set_visible(False)
-        ax.spines[["bottom", "left"]].set_color("#444")
-        ax.set_title(f"{ylabel} vs Threshold", color="white",
-                     fontsize=10, fontweight="bold")
-        ax.legend(fontsize=9, labelcolor="white", facecolor="#1a1a2e",
-                  edgecolor="#444")
-
-    plt.tight_layout()
-    return fig
-
-
-# ═════════════════════════════════════════════════════════════════════════════
-# APP LAYOUT
-# ═════════════════════════════════════════════════════════════════════════════
-# Try MLflow; fall back to pickle demo mode if unavailable
 try:
-    pipeline, scaler, explainer, model_version = load_artifacts()
-    _demo_mode = False
+
+    with urllib.request.urlopen(
+        f"{API_URL}/health", timeout=3
+    ) as response:
+
+        health_data = json.loads(
+            response.read().decode()
+        )
+
+    st.success(
+        f"API Connected | Model: {health_data['model']} | "
+        f"Features: {health_data['n_features']}"
+    )
+
+    if not health_data.get("shap_enabled", False):
+        st.warning("SHAP explanations are not enabled.")
+
 except Exception:
-    pipeline, scaler, explainer = load_artifacts_demo()
-    model_version = "demo"
-    _demo_mode = True
 
-# ── Sidebar ───────────────────────────────────────────────────────────────────
-with st.sidebar:
-    st.markdown("## Transaction Input")
-    st.caption(f"Model: **{REGISTRY_NAME}** v{model_version} `@{ALIAS}`")
-    st.divider()
-
-    amount = st.slider(
-        "Amount ($)",
-        min_value=0.0, max_value=5000.0, value=50.0, step=1.0,
-        help="Transaction amount in USD",
+    st.error(
+        "Cannot connect to FastAPI. Start it using: "
+        "python -m uvicorn api.main:app --reload"
     )
-    time_val = st.slider(
-        "Time (seconds since first tx)",
-        min_value=0.0, max_value=172800.0, value=50000.0, step=100.0,
-        format="%.0f",
+
+    st.stop()
+
+
+# --------------------------------------------------
+# 6. Read demo transactions
+# --------------------------------------------------
+
+try:
+
+    with open(SAMPLES_PATH, "r") as file:
+        samples = json.load(file)
+
+except Exception as error:
+
+    st.error(f"Could not load demo transactions: {error}")
+    st.stop()
+
+
+# --------------------------------------------------
+# 7. Sample transaction buttons
+# --------------------------------------------------
+
+st.header("Try Sample Transactions")
+
+st.write(
+    "Load real examples from the held-out test dataset."
+)
+
+sample_col1, sample_col2 = st.columns(2)
+
+with sample_col1:
+
+    if st.button(
+        "Load Legitimate Sample",
+        use_container_width=True
+    ):
+
+        load_sample("legitimate", samples)
+
+with sample_col2:
+
+    if st.button(
+        "Load Fraud Sample",
+        use_container_width=True
+    ):
+
+        load_sample("fraud", samples)
+
+
+if st.session_state.selected_sample == "legitimate":
+
+    st.success(
+        "Legitimate test example loaded. "
+        "Click Analyze Transaction below."
     )
-    hour_display = int(time_val // 3600 % 24)
-    st.caption(f"Hour of day: **{hour_display:02d}:00 UTC**"
-               + (" 🌙 Night flag active" if hour_display <= 5 else ""))
 
-    st.divider()
-    st.markdown("**Top-5 SHAP Features**")
-    st.caption("Drag to explore how each feature shifts the fraud score.")
+elif st.session_state.selected_sample == "fraud":
 
-    slider_vals: dict = {}
-    for feat, cfg in TOP5.items():
-        if feat == "is_round_amount":
-            slider_vals[feat] = float(
-                st.select_slider(
-                    "is_round_amount",
-                    options=[0, 1],
-                    value=int(cfg["default"]),
-                    help="1 = whole-dollar amount (e.g. $100.00)",
+    st.warning(
+        "Fraud test example loaded. "
+        "Click Analyze Transaction below."
+    )
+
+
+# --------------------------------------------------
+# 8. Transaction input form
+# --------------------------------------------------
+
+st.divider()
+
+st.header("Transaction Details")
+
+st.caption(
+    "Time is seconds elapsed since the first transaction. "
+    "V1 to V28 are anonymized PCA features."
+)
+
+with st.form("transaction_form"):
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+
+        transaction_time = st.number_input(
+            "Time (seconds elapsed)",
+            min_value=0.0,
+            step=1.0,
+            key="Time"
+        )
+
+    with col2:
+
+        amount = st.number_input(
+            "Transaction Amount",
+            min_value=0.0,
+            step=1.0,
+            key="Amount"
+        )
+
+    st.subheader("PCA Features")
+
+    left_col, right_col = st.columns(2)
+
+    features = {}
+
+    for i in range(1, 29):
+
+        feature_name = f"V{i}"
+
+        target_col = (
+            left_col if i % 2 != 0 else right_col
+        )
+
+        with target_col:
+
+            features[feature_name] = st.number_input(
+                feature_name,
+                step=0.01,
+                format="%.6f",
+                key=feature_name
+            )
+
+    submitted = st.form_submit_button(
+        "Analyze Transaction",
+        type="primary",
+        use_container_width=True
+    )
+
+
+# --------------------------------------------------
+# 9. Send prediction request
+# --------------------------------------------------
+
+if submitted:
+
+    transaction = {
+        "Time": transaction_time,
+        "Amount": amount,
+        **features
+    }
+
+    # Only show dataset ground truth if inputs still
+    # exactly match the originally loaded demo sample.
+    selected = st.session_state.selected_sample
+
+    if selected is not None:
+
+        original_features = samples[selected]["features"]
+
+        if any(
+            float(transaction[key]) != float(original_features[key])
+            for key in input_keys
+        ):
+            st.session_state.selected_sample = None
+            selected = None
+
+    request_data = json.dumps(
+        transaction
+    ).encode("utf-8")
+
+    request = urllib.request.Request(
+        f"{API_URL}/predict",
+        data=request_data,
+        headers={"Content-Type": "application/json"},
+        method="POST"
+    )
+
+    try:
+
+        with st.spinner("Analyzing transaction..."):
+
+            with urllib.request.urlopen(
+                request, timeout=30
+            ) as response:
+
+                result = json.loads(
+                    response.read().decode()
                 )
+
+        st.divider()
+
+        st.header("Prediction Result")
+
+        probability = result["fraud_probability"]
+        threshold = result["threshold_used"]
+        is_fraud = result["is_fraud"]
+
+        result_col1, result_col2 = st.columns(2)
+
+        with result_col1:
+
+            st.metric(
+                "Fraud Probability",
+                f"{probability * 100:.2f}%"
             )
+
+        with result_col2:
+
+            st.metric(
+                "Decision Threshold",
+                f"{threshold * 100:.2f}%"
+            )
+
+        st.progress(
+            min(max(probability, 0.0), 1.0)
+        )
+
+        if is_fraud:
+
+            st.error(
+                "Potential Fraud Detected",
+                icon="🚨"
+            )
+
+            st.write(
+                "The estimated fraud probability is at or "
+                "above the selected decision threshold."
+            )
+
         else:
-            slider_vals[feat] = st.slider(
-                feat,
-                min_value=float(cfg["min"]),
-                max_value=float(cfg["max"]),
-                value=float(cfg["default"]),
-                step=float(cfg["step"]),
+
+            st.success(
+                "Transaction Classified as Legitimate",
+                icon="✅"
             )
 
-    st.divider()
-    threshold = st.slider(
-        "Decision Threshold",
-        min_value=0.01, max_value=0.99,
-        value=0.9848, step=0.01,
-        help="Probability cutoff for is_fraud flag",
-    )
+            st.write(
+                "The estimated fraud probability is below "
+                "the selected decision threshold."
+            )
 
-# ── Inference ─────────────────────────────────────────────────────────────────
-X_row        = build_row(slider_vals, amount, time_val)
-prob, sv, bv = predict_and_explain(pipeline, scaler, explainer, X_row)
-is_fraud     = prob >= threshold
+        st.caption(
+            "This is a model prediction, not a guarantee "
+            "that a transaction is safe or fraudulent."
+        )
 
-# ── Main layout ───────────────────────────────────────────────────────────────
-st.markdown("# 🔍 Fraud Detection Dashboard")
-st.divider()
+        # Show actual label only for unchanged demo examples
+        if selected is not None:
 
-col_score, col_meta = st.columns([1, 2], gap="large")
+            actual_class = samples[selected]["actual_class"]
 
-# ── Score card ────────────────────────────────────────────────────────────────
-with col_score:
-    color = prob_color(prob)
-    label = prob_label(prob)
-    st.markdown(
-        f"""
-        <div style="
-            background: {color}22;
-            border: 2px solid {color};
-            border-radius: 16px;
-            padding: 28px 20px;
-            text-align: center;
-        ">
-            <div style="font-size: 13px; color: #aaa; letter-spacing: 2px; margin-bottom: 6px;">
-                FRAUD PROBABILITY
-            </div>
-            <div style="font-size: 72px; font-weight: 900; color: {color}; line-height: 1;">
-                {prob * 100:.1f}%
-            </div>
-            <div style="
-                font-size: 18px; font-weight: 700;
-                color: {color}; margin-top: 10px; letter-spacing: 3px;
-            ">
-                {label}
-            </div>
-            <div style="
-                margin-top: 16px; font-size: 13px;
-                color: {'#ef5350' if is_fraud else '#66bb6a'};
-                font-weight: 600;
-            ">
-                {'⚠️  FLAGGED AS FRAUD' if is_fraud else '✓  CLEARED'}
-                &nbsp;&nbsp;(threshold = {threshold:.2f})
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+            st.info(
+                f"Dataset ground truth for this sample: "
+                f"{'FRAUD' if actual_class == 1 else 'LEGITIMATE'}"
+            )
 
-# ── Meta stats ────────────────────────────────────────────────────────────────
-with col_meta:
-    st.markdown("#### Transaction Summary")
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Amount",      f"${amount:,.2f}")
-    m2.metric("Hour (UTC)",  f"{hour_display:02d}:00")
-    m3.metric("Night Flag",  "Yes 🌙" if hour_display <= 5 else "No ☀️")
-    m4.metric("log(Amount)", f"{np.log1p(amount):.3f}")
+        # --------------------------------------------------
+        # 10. SHAP explainability
+        # --------------------------------------------------
 
-    st.markdown("#### Top-5 Feature Values")
-    feat_df = pd.DataFrame([
-        {
-            "Feature": feat,
-            "Value":   f"{slider_vals[feat]:.3g}",
-            "SHAP":    f"{sv[FEATURE_COLS.index(feat)]:+.4f}",
-            "Direction": "→ fraud" if sv[FEATURE_COLS.index(feat)] > 0 else "→ legit",
-        }
-        for feat in TOP5
-    ])
-    st.dataframe(
-        feat_df,
-        hide_index=True,
-        width='stretch',
-        column_config={
-            "SHAP": st.column_config.NumberColumn(format="%.4f"),
-        },
-    )
+        st.divider()
 
-# ── SHAP waterfall ────────────────────────────────────────────────────────────
-st.divider()
-st.markdown("### SHAP Explanation — Live Waterfall")
-st.caption(
-    "Red bars push the prediction **toward fraud**; "
-    "blue bars push it **away from fraud**. "
-    "The dashed line is the base rate; the dotted line is the current output."
-)
+        st.header("SHAP Explainability")
 
-wf_fig = draw_waterfall(sv, X_row.values[0], FEATURE_COLS, bv)
-st.pyplot(wf_fig, width='stretch')
-plt.close(wf_fig)
+        st.write(
+            "These are the five features with the largest "
+            "absolute SHAP contributions for this prediction."
+        )
 
-# ── Threshold explorer ────────────────────────────────────────────────────────
-st.divider()
-st.markdown("### Threshold Explorer — Precision & Recall on Test Set")
-st.caption(
-    "Drag the **Decision Threshold** slider in the sidebar to see how "
-    "precision and recall trade off on the held-out test set."
-)
+        shap_features = result.get("top_shap_features", [])
 
-with st.spinner("Loading test-set metrics…"):
-    if _demo_mode:
-        prec_arr, rec_arr, thr_arr, _ = load_pr_data_demo()
-        pr_fig = draw_pr_threshold_precomputed(prec_arr, rec_arr, thr_arr, threshold)
-    else:
-        X_test, y_test = load_pr_data()
-        pr_fig = draw_pr_threshold(pipeline, y_test, X_test, threshold)
-st.pyplot(pr_fig, width='stretch')
-plt.close(pr_fig)
+        if shap_features:
 
-# ── Footer ────────────────────────────────────────────────────────────────────
-st.divider()
-st.caption(
-    f"Model registry: `{REGISTRY_NAME}@{ALIAS}` · "
-    f"MLflow DB: `mlflow.db` · "
-    f"Threshold: `{threshold:.4f}` · "
-    f"Features: {len(FEATURE_COLS)}"
-)
+            shap_df = pd.DataFrame(shap_features)
 
+            shap_df["Direction"] = shap_df["direction"].map({
+                "towards_fraud": "Towards fraud",
+                "away_from_fraud": "Away from fraud",
+                "no_effect": "No effect"
+            })
+
+            shap_df = shap_df.rename(columns={
+                "feature": "Feature",
+                "value": "Input Value",
+                "shap_value": "SHAP Contribution"
+            })
+
+            st.dataframe(
+                shap_df[
+                    [
+                        "Feature",
+                        "Input Value",
+                        "SHAP Contribution",
+                        "Direction"
+                    ]
+                ],
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.caption(
+                "Positive contributions push the model output "
+                "towards fraud; negative contributions push it "
+                "away from fraud. SHAP contributions describe "
+                "model behavior, not real-world causes."
+            )
+
+            st.subheader("Feature Contribution Chart")
+
+            chart_df = shap_df.set_index("Feature")[
+                "SHAP Contribution"
+            ]
+
+            st.bar_chart(chart_df)
+
+        else:
+
+            st.warning(
+                "SHAP explanations were not returned by the API."
+            )
+
+    except urllib.error.HTTPError as error:
+
+        details = error.read().decode(errors="replace")
+
+        st.error(
+            f"API returned HTTP {error.code}: {details}"
+        )
+
+    except urllib.error.URLError as error:
+
+        st.error(
+            f"Could not reach the API: {error.reason}"
+        )
+
+    except Exception as error:
+
+        st.error(f"Unexpected error: {error}")
