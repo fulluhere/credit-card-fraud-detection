@@ -1,0 +1,58 @@
+# ── Data ──────────────────────────────────────────────────────────────────────
+data/*.csv
+
+# ── MLflow ────────────────────────────────────────────────────────────────────
+mlruns/
+mlflow.db
+
+# ── Python ────────────────────────────────────────────────────────────────────
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+*.egg-info/
+dist/
+build/
+
+# ── OS ────────────────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+
+# Processed datasets and temporary prediction files
+data/processed/*.csv
+
+# Preserve original backup files locally, but do not publish them
+api/main_old.py
+app/streamlit_app_old.py
+
+# Local Git history backup
+.git_backup/
+
+
+# Old or unrelated project folders
+web/
+hf_space/
+plots/
+docs/screenshots/
+
+# Old source files from the previous pipeline
+src/explain.py
+src/features.py
+src/preprocessing.py
+src/train.py
+src/tune.py
+
+# Outdated notebooks and scripts
+notebooks/*.ipynb
+notebooks/build_notebooks.py
+notebooks/feature_importance.py
+notebooks/test_shap_single.py
+
+# Old GitHub workflows
+.github/workflows/ci.yml
+.github/workflows/sync_to_hf.yml
+
+# Duplicate or outdated generated plots
+data/processed/random_forest_feature_importance.png
+.github/workflows/topics.txt
