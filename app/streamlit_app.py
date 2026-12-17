@@ -8,6 +8,7 @@ Run:
 """
 
 import json
+import os
 import urllib.request
 import urllib.error
 from pathlib import Path
@@ -22,7 +23,7 @@ import streamlit as st
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-API_URL = "http://127.0.0.1:8000"
+API_URL = os.getenv("API_URL", "http://127.0.0.1:8000").rstrip("/")
 
 SAMPLES_PATH = (
     BASE_DIR / "data" / "processed" / "demo_transactions.json"
