@@ -2,6 +2,24 @@
 
 An end-to-end machine learning project that detects potentially fraudulent credit card transactions using a Random Forest classifier. It includes data preprocessing, model comparison, threshold optimization, SHAP-based explainability, a FastAPI prediction service, and an interactive Streamlit dashboard.
 
+
+## Live Demo
+
+Try the deployed application:
+
+- **Streamlit Dashboard:** https://blank-app-109jvtycxkgo.streamlit.app/
+- **FastAPI Backend:** https://credit-card-fraud-detection-xjux.onrender.com
+- **Interactive API Documentation:** https://credit-card-fraud-detection-xjux.onrender.com/docs
+- **API Health Check:** https://credit-card-fraud-detection-xjux.onrender.com/health
+
+The Streamlit dashboard communicates with the deployed FastAPI backend to generate fraud predictions and SHAP-based explanations.
+
+**Deployment:**
+- Frontend: Streamlit Community Cloud
+- Backend: Render
+
+Note: The Render free-tier service may take some time to wake up after a period of inactivity.
+
 ## Project Overview
 
 Credit card fraud detection is challenging because fraudulent transactions represent a very small fraction of all transactions. A model that predicts every transaction as legitimate can achieve high accuracy while failing to detect fraud.
@@ -24,7 +42,7 @@ The project uses the Credit Card Fraud Detection dataset from Kaggle.
 - Input features: 30
 - Target column: `Class`
 
-The dataset contains anonymized PCA-transformed features (`V1`â€“`V28`), along with `Time` and `Amount`.
+The dataset contains anonymized PCA-transformed features (`V1-V28`), along with `Time` and `Amount`.
 
 Exact duplicate rows were removed before splitting the data, resulting in 283,726 transactions and 473 fraud cases.
 
@@ -104,7 +122,7 @@ The project includes:
 - SHAP feature importance plot
 - Top five SHAP contributors for each API prediction
 
-The features `V1`â€“`V28` are anonymized PCA components. Their importance reflects model behavior and should not be interpreted as direct real-world causes of fraud.
+The features `V1-V28` are anonymized PCA components. Their importance reflects model behavior and should not be interpreted as direct real-world causes of fraud.
 
 ## Application Architecture
 
